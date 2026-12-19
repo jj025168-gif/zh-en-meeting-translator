@@ -84,6 +84,7 @@ const COPY = {
     permission: "請到設定開啟麥克風權限與 Siri／聽寫。",
     network: "網路有問題，請檢查連線後重試。",
     recognition: "語音辨識發生錯誤，請再試一次。",
+    recognitionWithCode: "語音辨識發生錯誤（{code}），請再試一次。",
     unsupported: "此瀏覽器不支援語音辨識，請使用鍵盤輸入。",
     speech: "無法播放語音。請關閉 iPhone 靜音開關、調高音量，再按播放鍵重試。",
     tooLong: "這句太長，請分成兩句。",
@@ -155,6 +156,7 @@ const COPY = {
     permission: "Enable microphone permission and Siri/Dictation in Settings.",
     network: "Network problem. Check your connection and retry.",
     recognition: "Speech recognition failed. Please try again.",
+    recognitionWithCode: "Speech recognition failed ({code}). Please try again.",
     unsupported: "Speech recognition is unavailable here. Use the keyboard.",
     speech: "Audio failed. Turn off iPhone silent mode, raise the volume, and tap replay.",
     tooLong: "This sentence is too long. Please split it into two.",
@@ -594,9 +596,11 @@ function showToast(message) {
   toastTimer = setTimeout(() => { ui.toast.hidden = true; }, 4500);
 }
 
-function showError(key) {
+function showError(key, errorCode) {
   localMode = "error";
-  showToast(tr(key));
+  showToast(key === "recognition" && errorCode
+    ? tr("recognitionWithCode").replace("{code}", () => errorCode)
+    : tr(key));
   renderStatus();
   clearTimeout(errorResetTimer);
   errorResetTimer = setTimeout(() => {
@@ -1516,7 +1520,7 @@ function sendListening(on, id = makeId()) {
   return promise;
 }
 
-function finishListening(text, errorKey) {
+function finishListening(text, errorKey, errorCode) {
   clearRecognitionTimers();
   recognitionToken++;
   recognition = null;
@@ -1533,7 +1537,7 @@ function finishListening(text, errorKey) {
       drainSpeechQueue();
     });
   } else if (errorKey) {
-    showError(errorKey);
+    showError(errorKey, errorCode);
   } else {
     showError("noSpeech");
   }
@@ -1584,7 +1588,6 @@ function startListening() {
   let finalText = "";
   let lastInterimText = "";
   let receivedResult = false;
-  let failed = false;
   current.onresult = (event) => {
     if (token !== recognitionToken) return;
     let final = "";
@@ -1622,12 +1625,16 @@ function startListening() {
   };
   current.onerror = (event) => {
     if (token !== recognitionToken) return;
-    failed = true;
-    clearRecognitionTimers();
-    finishListening("", recognitionErrorKey(event.error));
+    // iOS Safari may report an error instead of onend after stop().
+    const text = finalText || lastInterimText;
+    if (recognitionStopping || (event.error === "aborted" && text)) {
+      finishListening(text, text ? "" : "noSpeech");
+      return;
+    }
+    finishListening("", recognitionErrorKey(event.error), event.error);
   };
   current.onend = () => {
-    if (token !== recognitionToken || failed) return;
+    if (token !== recognitionToken) return;
     const text = finalText || lastInterimText;
     finishListening(text, text ? "" : "noSpeech");
   };

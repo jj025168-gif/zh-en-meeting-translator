@@ -93,3 +93,13 @@ Codex 實作時（2026-11-16）的沙盒無法開瀏覽器也連不上 ntfy.sh�
 修正日期：2026-11-17。`app.js` 第 13–14、1588–1621 行：有文字的 `onresult` 重設 2 秒停頓計時器；收到 `isFinal` 立即呼叫 `stopListening()`。`app.js` 第 1484–1492、1519–1559、1623–1677 行：結束、取消、辨識錯誤及 8 秒無結果保護都清理計時器；停止後等 5 秒仍沒有 `onend` 就 `abort()`，以最終文字或最後一次 interim 送出，沒有文字則顯示 noSpeech。手動再點一次結束仍可使用。
 
 自我檢查：`node --check app.js` 通過；`node tests/third_round_vm_test.cjs` 通過 interim 停頓後自動停止並送出、`isFinal` 立即停止、5 秒後 abort 仍送出、手動停止不重複送出，並檢查計時器重設、舊計時器隔離及 abort 回呼；`node tests/second_round_vm_test.cjs` 仍通過。尚未部署，iPhone Safari 實機效果仍待清單第 7 項驗證。
+
+## 第四輪修正
+
+2026-12-19 修正 iPhone Safari 停止聽寫後收到 `onerror` 而丟失文字的問題。
+
+- `app.js` 第 1523–1545、1626–1640 行。停頓 2 秒自動停止或手動停止後，若先收到 `onerror`，優先送出最終文字，沒有最終文字就送出最後一次暫存文字。完全沒有文字時顯示「沒有聽到聲音，請再試一次。」即使尚未呼叫 `stop()`，收到 `aborted` 且已有文字時也會正常送出。
+- `finishListening()` 會立即清除第 1676–1683 行設定的 5 秒保險計時器並更新辨識 token，讓晚到的 `onend` 無法重複送出。
+- `app.js` 第 86–87、158–159、599–603 行。中英文介面的未分類辨識錯誤會附上系統提供的原始錯誤碼，例如「語音辨識發生錯誤（aborted），請再試一次。」網路與權限錯誤沿用原提示。
+
+自我檢查通過 `node --check app.js`、`node tests/second_round_vm_test.cjs` 和 `node tests/third_round_vm_test.cjs`。第三輪測試檔第 289–366 行使用假辨識器，確認停止後只收到 `aborted` 也會送出一次、隨後收到 `onend` 不重送、5 秒計時器立即取消、無文字時顯示 `noSpeech`，並驗證未要求停止時的網路錯誤、`aborted` 與雙語錯誤碼。尚未部署，修正後的 iPhone Safari 實機效果待驗證。

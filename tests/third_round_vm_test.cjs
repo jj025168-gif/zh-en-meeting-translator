@@ -44,6 +44,7 @@ function createHarness() {
     result(text, isFinal = false) {
       this.onresult?.({ results: [{ 0: { transcript: text }, isFinal }] });
     }
+    error(code) { this.onerror?.({ error: code }); }
     end() { this.onend?.(); }
   }
 
@@ -157,15 +158,15 @@ function createHarness() {
     now = target;
     await flush();
   }
-  async function enter() {
+  async function enter(lang = "zh-TW") {
     nodes.get("nameInput").value = "Tester";
-    nodes.get("languageSelect").value = "zh-TW";
+    nodes.get("languageSelect").value = lang;
     evaluate("openRoomFromForm({preventDefault() {}})");
     sources.at(-1).open();
     await flush();
   }
   const utterances = () => posts.filter(post => post.packet?.type === "utterance");
-  return { evaluate, flush, advance, enter, recognitions, utterances, nodes };
+  return { evaluate, flush, advance, enter, recognitions, utterances, nodes, hasTimer: id => timers.has(id) };
 }
 
 async function waitForIdle(h) {
@@ -285,12 +286,84 @@ async function testManualStopAndOldTimers() {
   assert.equal(second.abortCalls, 0);
 }
 
+async function testStopError() {
+  for (const [stop, code, lateEnd] of [
+    ["silence", "aborted", false],
+    ["manual", "aborted", true],
+    ["final", "network", true],
+  ]) {
+    const h = createHarness();
+    await h.enter();
+    h.evaluate("startListening()");
+    const rec = h.recognitions.at(-1);
+    rec.result("Interim");
+    if (stop === "silence") await h.advance(2000);
+    if (stop === "manual") h.evaluate("stopListening()");
+    if (stop === "final") rec.result("Final", true);
+    assert.equal(rec.stopCalls, 1);
+    const watchdog = h.evaluate("recognitionStopWatchdog");
+    assert.equal(h.hasTimer(watchdog), true);
+    rec.error(code);
+    assert.equal(h.hasTimer(watchdog), false, "onerror must cancel the pending 5-second timer");
+    await h.flush();
+    const expected = stop === "final" ? "Final" : "Interim";
+    assert.deepEqual(h.utterances().map(post => post.packet.text), [expected],
+      stop + ": onerror alone must submit the recognized text");
+    assert.equal(h.nodes.get("toast").textContent, "", "successful dictation must not show an error");
+    if (lateEnd) rec.end();
+    await h.advance(5000);
+    assert.equal(rec.abortCalls, 0);
+    assert.equal(h.utterances().length, 1, "late onend must not submit again");
+  }
+}
+
+async function testRecognitionErrors() {
+  for (const [lang, stop, text, code, message] of [
+    ["zh-TW", true, "", "aborted", "沒有聽到聲音，請再試一次。"],
+    ["zh-TW", true, "", "network", "沒有聽到聲音，請再試一次。"],
+    ["zh-TW", false, "Partial", "network", "網路有問題，請檢查連線後重試。"],
+    ["zh-TW", false, "", "aborted", "語音辨識發生錯誤（aborted），請再試一次。"],
+    ["en", false, "", "language-not-supported", "Speech recognition failed (language-not-supported). Please try again."],
+  ]) {
+    const h = createHarness();
+    await h.enter(lang);
+    h.evaluate("startListening()");
+    const rec = h.recognitions.at(-1);
+    if (text) rec.result(text);
+    if (stop) h.evaluate("stopListening()");
+    rec.error(code);
+    rec.end();
+    assert.equal(h.nodes.get("toast").textContent, message);
+    await h.advance(8000);
+    assert.equal(rec.abortCalls, 0);
+    assert.equal(h.utterances().length, 0, "an error must not submit a sentence");
+  }
+}
+
+async function testAbortedWithTextBeforeStop() {
+  const h = createHarness();
+  await h.enter();
+  h.evaluate("startListening()");
+  const rec = h.recognitions.at(-1);
+  rec.result("Still here");
+  rec.error("aborted");
+  rec.end();
+  await h.advance(8000);
+  assert.equal(rec.stopCalls, 0);
+  assert.deepEqual(h.utterances().map(post => post.packet.text), ["Still here"]);
+  assert.equal(h.nodes.get("toast").textContent, "");
+}
+
 async function main() {
   await testSilenceStopAndEnd();
   await testFinalStopsImmediately();
   await testStopFallback();
   await testManualStopAndOldTimers();
   console.log("PASS: silence stop, final stop, 5-second fallback, manual stop, old timer isolation");
+  await testStopError();
+  await testRecognitionErrors();
+  await testAbortedWithTextBeforeStop();
+  console.log("PASS: stop errors, watchdog cancellation, late onend, noSpeech, network, bilingual codes, spontaneous abort");
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
